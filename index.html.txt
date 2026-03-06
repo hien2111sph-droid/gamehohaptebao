@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trò Chơi Hô Hấp Tế Bào - Nhận Diện Khuôn Mặt</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MediaPipe Face Mesh & Camera Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Baloo+2:wght@400;600;800&display=swap');
+        
+        body {
+            font-family: 'Baloo 2', cursive;
+            background: linear-gradient(135deg, #a8edea 0%, #fed6e3 100%);
+            overflow: hidden; /* Prevent scrolling */
+            user-select: none;
+        }
+
+        /* Mirror the video feed */
+        #input_video {
+            transform: scaleX(-1);
+            object-fit: cover;
+        }
+
+        /* Animations */
+        @keyframes fall {
+            0% { transform: translateY(-10vh) rotate(0deg) scale(1); opacity: 1; }
+            100% { transform: translateY(110vh) rotate(360deg) scale(0.5); opacity: 0; }
+        }
+
+        .star {
+            position: absolute;
+            color: #FFD700; /* Gold/Yellow */
+            font-size: 2rem;
+            z-index: 50;
+            pointer-events: none;
+            animation: fall linear forwards;
+            text-shadow: 0 0 5px rgba(255, 215, 0, 0.8);
+        }
+
+        .pop-in {
+            animation: popIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+        }
+
+        @keyframes popIn {
+            0% { transform: scale(0.5); opacity: 0; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+
+        .option-panel {
+            transition: all 0.3s ease;
+        }
+        
+        .option-panel.active {
+            transform: scale(1.1);
+            box-shadow: 0 0 20px 5px rgba(255, 255, 255, 0.7);
+            border-color: #fff;
+        }
+
+        .progress-bar {
+            transition: width 0.1s linear;
+        }
+    </style>
+</head>
+<body class="h-screen w-screen flex flex-col items-center justify-center relative">
+
+    <!-- Audio Elements (Using royalty free placeholder sounds) -->
+    <audio id="bgm" src="https://cdn.pixabay.com/audio/2022/03/15/audio_7936a282f9.mp3" loop preload="auto"></audio>
+    <audio id="sfx-correct" src="https://cdn.pixabay.com/audio/2021/08/04/audio_0625c1539c.mp3" preload="auto"></audio>
+    <audio id="sfx-wrong" src="https://cdn.pixabay.com/audio/2021/08/04/audio_c6ccf3232f.mp3" preload="auto"></audio>
+
+    <!-- SCREEN: START -->
+    <div id="start-screen" class="absolute inset-0 flex flex-col items-center justify-center bg-white/80 backdrop-blur-sm z-50">
+        <h1 class="text-5xl md:text-6xl font-extrabold text-blue-600 text-center mb-6 drop-shadow-md">
+            Trò Chơi<br>Hô Hấp Tế Bào
+        </h1>
+        <p class="text-xl text-gray-700 text-center mb-8 max-w-2xl px-4">
+            Camera sẽ được sử dụng để nhận diện cử động của bạn.<br>
+            <span class="font-bold text-red-500">Nghiêng đầu sang TRÁI</span> để chọn đáp án bên trái.<br>
+            <span class="font-bold text-green-500">Nghiêng đầu sang PHẢI</span> để chọn đáp án bên phải.
+        </p>
+        <button id="start-btn" class="px-8 py-4 bg-blue-500 hover:bg-blue-600 text-white text-2xl font-bold rounded-full shadow-lg hover:shadow-xl transition-all transform hover:scale-105">
+            BẮT ĐẦU CHƠI
+        </button>
+        <div id="loading-text" class="hidden mt-4 text-blue-500 font-bold animate-pulse">
+            Đang khởi động Camera và A.I... Vui lòng đợi!
+        </div>
+    </div>
+
+    <!-- SCREEN: GAME -->
+    <div id="game-screen" class="hidden w-full h-full flex flex-col relative">
+        
+        <!-- Header: Camera & Timer -->
+        <div class="w-full h-1/4 flex justify-between items-center px-8 pt-4">
+            <!-- Camera Preview -->
+            <div class="relative w-48 h-36 rounded-2xl overflow-hidden border-4 border-white shadow-lg bg-gray-200">
+                <video id="input_video" class="absolute inset-0 w-full h-full" autoplay playsinline></video>
+                <!-- Direction Indicator -->
+                <div id="head-direction" class="absolute bottom-2 left-0 right-0 text-center text-white font-bold bg-black/50 py-1 text-sm">
+                    Giữ thẳng đầu
+                </div>
+            </div>
+
+            <!-- Timer -->
+            <div class="flex flex-col items-center">
+                <div class="text-2xl font-bold text-gray-700 uppercase tracking-wider">Thời gian</div>
+                <div id="timer-display" class="text-6xl font-extrabold text-red-500 drop-shadow-md">15</div>
+            </div>
+
+            <!-- Score -->
+            <div class="flex flex-col items-center bg-white/80 px-6 py-2 rounded-2xl shadow-md">
+                <div class="text-xl font-bold text-gray-500">Câu hỏi</div>
+                <div id="question-counter" class="text-3xl font-extrabold text-blue-600">1/5</div>
+            </div>
+        </div>
+
+        <!-- Center: Question -->
+        <div class="w-full h-1/4 flex items-center justify-center px-8 z-10">
+            <div class="bg-white/90 backdrop-blur-md p-8 rounded-3xl shadow-2xl max-w-4xl w-full text-center border-b-4 border-blue-200">
+                <h2 id="question-text" class="text-3xl md:text-4xl font-bold text-gray-800 leading-tight">
+                    Đang tải câu hỏi...
+                </h2>
+            </div>
+        </div>
+
+        <!-- Bottom: Options -->
+        <div class="w-full h-2/4 flex items-center justify-center gap-8 md:gap-16 px-8 pb-8 z-10">
+            <!-- Left Option -->
+            <div id="option-left" class="option-panel relative w-1/2 max-w-sm h-64 bg-gradient-to-br from-red-400 to-red-600 rounded-3xl shadow-xl flex flex-col items-center justify-center border-8 border-transparent overflow-hidden">
+                <div class="text-5xl font-extrabold text-white mb-2 drop-shadow-lg">ĐÚNG</div>
+                <div class="text-red-100 font-semibold text-lg uppercase tracking-widest"><- Nghiêng Trái</div>
+                <!-- Hold Progress Bar -->
+                <div class="absolute bottom-0 left-0 h-4 bg-yellow-400 progress-bar w-0" id="progress-left"></div>
+            </div>
+
+            <!-- Right Option -->
+            <div id="option-right" class="option-panel relative w-1/2 max-w-sm h-64 bg-gradient-to-br from-green-400 to-green-600 rounded-3xl shadow-xl flex flex-col items-center justify-center border-8 border-transparent overflow-hidden">
+                <div class="text-5xl font-extrabold text-white mb-2 drop-shadow-lg">SAI</div>
+                <div class="text-green-100 font-semibold text-lg uppercase tracking-widest">Nghiêng Phải -></div>
+                <!-- Hold Progress Bar -->
+                <div class="absolute bottom-0 left-0 h-4 bg-yellow-400 progress-bar w-0" id="progress-right"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- SCREEN: FEEDBACK OVERLAY -->
+    <div id="feedback-screen" class="hidden absolute inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+        <div id="feedback-box" class="bg-white p-10 rounded-3xl shadow-2xl text-center transform scale-0">
+            <h2 id="feedback-title" class="text-4xl md:text-5xl font-extrabold mb-4">Kết quả</h2>
+            <p id="feedback-message" class="text-2xl font-bold text-gray-600"></p>
+        </div>
+        <!-- Container for falling stars -->
+        <div id="stars-container" class="absolute inset-0 pointer-events-none overflow-hidden"></div>
+    </div>
+
+    <!-- SCREEN: END -->
+    <div id="end-screen" class="hidden absolute inset-0 z-50 flex flex-col items-center justify-center bg-white/95 backdrop-blur-md">
+        <h1 class="text-6xl font-extrabold text-blue-600 mb-6 drop-shadow-md pop-in">Hoàn Thành!</h1>
+        <p class="text-3xl text-gray-700 mb-4 font-semibold">Điểm của bạn:</p>
+        <div id="final-score" class="text-8xl font-black text-yellow-500 mb-8 drop-shadow-lg pop-in" style="animation-delay: 0.2s;">0/5</div>
+        <button onclick="location.reload()" class="px-8 py-4 bg-green-500 hover:bg-green-600 text-white text-2xl font-bold rounded-full shadow-lg hover:shadow-xl transition-all transform hover:scale-105 pop-in" style="animation-delay: 0.4s;">
+            CHƠI LẠI
+        </button>
+    </div>
+
+    <script>
+        // --- DATA ---
+        // 5 questions extracted from the provided document
+        const questions = [
+            { text: "Câu 1. Hô hấp tế bào là quá trình phân giải chất hữu cơ để tạo ra năng lượng cho tế bào.", answer: "Đúng" },
+            { text: "Câu 2. Trong quá trình hô hấp tế bào, glucose kết hợp với oxygen tạo ra carbon dioxide, nước và năng lượng ATP.", answer: "Đúng" },
+            { text: "Câu 3. Hô hấp tế bào diễn ra chủ yếu trong nhân tế bào.", answer: "Sai" },
+            { text: "Câu 4. Sản phẩm của quá trình hô hấp tế bào gồm carbon dioxide, nước và năng lượng.", answer: "Đúng" },
+            { text: "Câu 5. Năng lượng giải phóng trong hô hấp tế bào chủ yếu tồn tại dưới dạng nhiệt và không được tích lũy.", answer: "Sai" }
+        ];
+
+        // --- GAME STATE ---
+        let currentQuestionIndex = 0;
+        let score = 0;
+        let timeLeft = 15;
+        let timerInterval = null;
+        let isProcessingAnswer = false; // To prevent multiple triggers
+        let isGameActive = false;
+
+        // Head tilt detection state
+        let currentTilt = "CENTER"; // "LEFT", "RIGHT", "CENTER"
+        let tiltStartTime = 0;
+        const TILT_HOLD_DURATION = 800; // ms required to hold tilt to select
+        const TILT_THRESHOLD_ANGLE = 12; // Degrees to trigger tilt
+
+        // --- DOM ELEMENTS ---
+        const startScreen = document.getElementById('start-screen');
+        const gameScreen = document.getElementById('game-screen');
+        const feedbackScreen = document.getElementById('feedback-screen');
+        const endScreen = document.getElementById('end-screen');
+        const videoElement = document.getElementById('input_video');
+        
+        const questionText = document.getElementById('question-text');
+        const timerDisplay = document.getElementById('timer-display');
+        const questionCounter = document.getElementById('question-counter');
+        
+        const optionLeft = document.getElementById('option-left');
+        const optionRight = document.getElementById('option-right');
+        const progressLeft = document.getElementById('progress-left');
+        const progressRight = document.getElementById('progress-right');
+        const headDirectionText = document.getElementById('head-direction');
+
+        const feedbackBox = document.getElementById('feedback-box');
+        const feedbackTitle = document.getElementById('feedback-title');
+        const feedbackMessage = document.getElementById('feedback-message');
+        const starsContainer = document.getElementById('stars-container');
+
+        const bgm = document.getElementById('bgm');
+        const sfxCorrect = document.getElementById('sfx-correct');
+        const sfxWrong = document.getElementById('sfx-wrong');
+
+        // --- MEDIAPIPE SETUP ---
+        const faceMesh = new FaceMesh({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+        }});
+
+        faceMesh.setOptions({
+            maxNumFaces: 1,
+            refineLandmarks: false,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        faceMesh.onResults(onResults);
+
+        let camera = null;
+
+        // --- INIT GAME ---
+        document.getElementById('start-btn').addEventListener('click', async () => {
+            document.getElementById('start-btn').classList.add('hidden');
+            document.getElementById('loading-text').classList.remove('hidden');
+
+            try {
+                // Play BGM
+                bgm.volume = 0.4;
+                bgm.play().catch(e => console.log("Audio play prevented by browser, waiting for more interaction."));
+
+                // Init Camera
+                camera = new Camera(videoElement, {
+                    onFrame: async () => {
+                        await faceMesh.send({image: videoElement});
+                    },
+                    width: 640,
+                    height: 480
+                });
+                await camera.start();
+                
+                // Hide Start, Show Game
+                startScreen.classList.add('hidden');
+                gameScreen.classList.remove('hidden');
+                
+                isGameActive = true;
+                loadQuestion();
+
+            } catch (error) {
+                alert("Không thể truy cập camera. Vui lòng cho phép quyền sử dụng camera và tải lại trang.");
+                console.error(error);
+                document.getElementById('start-btn').classList.remove('hidden');
+                document.getElementById('loading-text').classList.add('hidden');
+            }
+        });
+
+        // --- CORE LOGIC ---
+        function loadQuestion() {
+            if (currentQuestionIndex >= questions.length) {
+                endGame();
+                return;
+            }
+
+            const q = questions[currentQuestionIndex];
+            questionText.innerText = q.text;
+            questionCounter.innerText = `${currentQuestionIndex + 1}/${questions.length}`;
+            
+            // Reset state
+            isProcessingAnswer = false;
+            currentTilt = "CENTER";
+            tiltStartTime = 0;
+            updateUIForTilt("CENTER", 0);
+
+            // Start Timer
+            timeLeft = 15;
+            timerDisplay.innerText = timeLeft;
+            timerDisplay.classList.remove('text-red-600', 'animate-ping');
+            timerDisplay.classList.add('text-red-500');
+
+            clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                if(isProcessingAnswer) return; // Pause timer if checking answer
+                
+                timeLeft--;
+                timerDisplay.innerText = timeLeft;
+                
+                if(timeLeft <= 3) {
+                    timerDisplay.classList.add('text-red-600', 'animate-ping');
+                }
+
+                if (timeLeft <= 0) {
+                    clearInterval(timerInterval);
+                    checkAnswer("TIME_OUT"); // Auto wrong if time out
+                }
+            }, 1000);
+        }
+
+        // --- FACIAL RECOGNITION CALLBACK ---
+        function onResults(results) {
+            if (!isGameActive || isProcessingAnswer) return;
+
+            if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+                const landmarks = results.multiFaceLandmarks[0];
+                
+                // Use outer corners of eyes to calculate tilt (roll)
+                // Left eye outer: 33, Right eye outer: 263
+                const leftEye = landmarks[33];
+                const rightEye = landmarks[263];
+
+                // Calculate angle in degrees
+                const dx = rightEye.x - leftEye.x;
+                const dy = rightEye.y - leftEye.y;
+                const angle = Math.atan2(dy, dx) * (180 / Math.PI);
+
+                /* * NOTE ON MIRRORED WEBCAM:
+                 * Video is flipped horizontally via CSS.
+                 * When user physically tilts head to THEIR LEFT shoulder:
+                 * - On screen, their head leans towards the RIGHT side of the screen.
+                 * - The angle calculation (dy > 0) yields a POSITIVE angle.
+                 * So, Angle > Threshold means user leaning to THEIR LEFT (Screen Right).
+                 * We want: User leans left -> selects left option on screen.
+                 */
+                
+                let detectedTilt = "CENTER";
+                if (angle > TILT_THRESHOLD_ANGLE) {
+                    detectedTilt = "LEFT";  // User tilts physically left
+                } else if (angle < -TILT_THRESHOLD_ANGLE) {
+                    detectedTilt = "RIGHT"; // User tilts physically right
+                }
+
+                handleTiltLogic(detectedTilt);
+            } else {
+                handleTiltLogic("CENTER");
+                headDirectionText.innerText = "Không thấy khuôn mặt";
+            }
+        }
+
+        function handleTiltLogic(detectedTilt) {
+            const now = Date.now();
+
+            if (detectedTilt !== currentTilt) {
+                // Tilt changed
+                currentTilt = detectedTilt;
+                tiltStartTime = now;
+                updateUIForTilt(currentTilt, 0);
+            } else if (currentTilt !== "CENTER") {
+                // Holding tilt
+                const elapsed = now - tiltStartTime;
+                const progress = Math.min(elapsed / TILT_HOLD_DURATION, 1);
+                updateUIForTilt(currentTilt, progress);
+
+                if (elapsed >= TILT_HOLD_DURATION) {
+                    // Trigger Answer
+                    isProcessingAnswer = true;
+                    clearInterval(timerInterval);
+                    
+                    // Left tilt = Đúng (Left Option), Right tilt = Sai (Right Option)
+                    const selectedAns = (currentTilt === "LEFT") ? "Đúng" : "Sai";
+                    checkAnswer(selectedAns);
+                }
+            }
+        }
+
+        function updateUIForTilt(tilt, progress) {
+            // Reset
+            optionLeft.classList.remove('active');
+            optionRight.classList.remove('active');
+            progressLeft.style.width = '0%';
+            progressRight.style.width = '0%';
+
+            if (tilt === "LEFT") {
+                headDirectionText.innerText = "Đang chọn: TRÁI";
+                headDirectionText.className = "absolute bottom-2 left-0 right-0 text-center font-bold py-1 text-sm bg-red-500 text-white";
+                optionLeft.classList.add('active');
+                progressLeft.style.width = `${progress * 100}%`;
+            } else if (tilt === "RIGHT") {
+                headDirectionText.innerText = "Đang chọn: PHẢI";
+                headDirectionText.className = "absolute bottom-2 left-0 right-0 text-center font-bold py-1 text-sm bg-green-500 text-white";
+                optionRight.classList.add('active');
+                progressRight.style.width = `${progress * 100}%`;
+            } else {
+                headDirectionText.innerText = "Giữ thẳng đầu";
+                headDirectionText.className = "absolute bottom-2 left-0 right-0 text-center text-white font-bold bg-black/50 py-1 text-sm";
+            }
+        }
+
+        function checkAnswer(selectedAns) {
+            const correctAnswer = questions[currentQuestionIndex].answer;
+            const isCorrect = (selectedAns === correctAnswer);
+
+            showFeedback(isCorrect, selectedAns === "TIME_OUT");
+
+            if (isCorrect) {
+                score++;
+                sfxCorrect.currentTime = 0;
+                sfxCorrect.play();
+            } else {
+                sfxWrong.currentTime = 0;
+                sfxWrong.play();
+            }
+
+            // Wait 3 seconds, then next question
+            setTimeout(() => {
+                hideFeedback();
+                currentQuestionIndex++;
+                loadQuestion();
+            }, 3500);
+        }
+
+        // --- FEEDBACK VISUALS ---
+        function showFeedback(isCorrect, isTimeout) {
+            feedbackScreen.classList.remove('hidden');
+            feedbackBox.classList.remove('scale-0');
+            feedbackBox.classList.add('pop-in');
+
+            if (isCorrect) {
+                feedbackTitle.innerText = "Chính Xác!";
+                feedbackTitle.className = "text-5xl font-extrabold mb-4 text-green-500";
+                feedbackMessage.innerText = "Xin chúc mừng bạn câu trả lời chính xác";
+                generateStars();
+            } else {
+                feedbackTitle.innerText = isTimeout ? "Hết Giờ!" : "Sai Rồi!";
+                feedbackTitle.className = "text-5xl font-extrabold mb-4 text-red-500";
+                feedbackMessage.innerText = "Rất tiếc câu trả lời chưa đúng";
+            }
+        }
+
+        function hideFeedback() {
+            feedbackScreen.classList.add('hidden');
+            feedbackBox.classList.remove('pop-in');
+            feedbackBox.classList.add('scale-0');
+            starsContainer.innerHTML = ''; // clear stars
+        }
+
+        function generateStars() {
+            const numStars = 40;
+            for (let i = 0; i < numStars; i++) {
+                const star = document.createElement('div');
+                star.innerHTML = '⭐';
+                star.className = 'star';
+                
+                // Randomize position and animation properties
+                const left = Math.random() * 100; // vw
+                const delay = Math.random() * 0.5; // s
+                const duration = 1.5 + Math.random() * 1.5; // s
+                const size = 1 + Math.random() * 2; // rem
+                
+                star.style.left = `${left}vw`;
+                star.style.animationDelay = `${delay}s`;
+                star.style.animationDuration = `${duration}s`;
+                star.style.fontSize = `${size}rem`;
+
+                starsContainer.appendChild(star);
+            }
+        }
+
+        // --- END GAME ---
+        function endGame() {
+            isGameActive = false;
+            clearInterval(timerInterval);
+            
+            // Stop BGM
+            bgm.pause();
+            
+            // Stop Camera
+            if (camera) {
+                camera.stop();
+            }
+
+            gameScreen.classList.add('hidden');
+            endScreen.classList.remove('hidden');
+            
+            document.getElementById('final-score').innerText = `${score}/${questions.length}`;
+        }
+
+    </script>
+</body>
+</html>
